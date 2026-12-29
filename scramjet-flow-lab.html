@@ -1,0 +1,105 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<title>Scramjet Flow Lab</title>
+<meta name="claude:search" content="An educational 2D flow visualiser for a conceptual scramjet-like duct. Change Mach number and shape with sliders, watch the Mach field and pulsed dye, and read a results table. Not a validated design tool.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<style>
+:root{--bg:#f2f4f7;--ink:#17222d;--card:#fff;color-scheme:light;box-sizing:border-box;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#10171f;--ink:#e5ebf0;--card:#19232e;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#10171f;--ink:#e5ebf0;--card:#19232e;color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+main{max-width:900px;margin:auto;padding:14px}
+canvas{width:100%;background:var(--card);border-radius:8px}
+#s{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:8px 20px}
+input{width:100%}button,select{font:inherit;padding:8px 16px;margin:4px 4px 4px 0}
+table{width:100%;border-collapse:collapse;background:var(--card)}td{padding:4px 8px;border-bottom:1px solid #8884}
+</style></head><body><main>
+<h1>Scramjet Flow Lab</h1>
+<p><b>Educational flow visualiser, not a validated engine design tool.</b> No combustion, friction or thrust. Values have no real units.</p>
+<canvas id="c" width="900" height="380" aria-label="Flow picture"></canvas>
+<p id="msg" aria-live="polite">Set the sliders, then press Run.</p>
+<p><button id="run">Run</button><button id="stop">Stop</button>
+<label>Fuel dye <select id="mode"><option>Steady</option><option>Together</option><option>Offset</option></select></label></p>
+<div id="s"></div>
+<h2>Results</h2><table id="t"></table>
+<p><button id="copy">Copy results as CSV</button></p>
+</main><script>
+//CORE
+const g=1.4,NY=30;
+function setup(P){
+ const t=P.throat,d=P.depth,L=P.length,st=-2.5-(P.mouth-t)/Math.tan(P.angle*Math.PI/180),iso=-2.5+P.iso,h=z=>t+P.diverge*z;
+ const pts=[[st,P.mouth],[-2.5,t],[iso,t]];let z=0;
+ for(let k=0;k<2;k++){pts.push([iso+z,h(z)],[iso+z+.2,h(z+.2)+d],[iso+z+.2+L,h(z+.2+L)+d],[iso+z+.5+L,h(z+.5+L)]);z+=.9+L}
+ pts.push([iso+z,h(z)],[iso+z+2.3,P.exit]);
+ const nx=P.cells,x0=st,x1=iso+z+2.3,dx=(x1-x0)/nx,x=[],top=[];
+ for(let i=0;i<=nx;i++){const a=x0+i*dx;let k=0;while(k<pts.length-2&&a>pts[k+1][0])k++;
+  const [p,q]=[pts[k],pts[k+1]];x.push(a);top.push(q[0]==p[0]?q[1]:p[1]+(q[1]-p[1])*(a-p[0])/(q[0]-p[0]))}
+ const S={P,nx,dx,x,top,inject:[iso-.25,iso+.65+L],step:0,change:1};
+ const u=P.mach*Math.sqrt(g);S.inflow=[1,u,0,1/(g-1)+.5*u*u];
+ S.U=new Float64Array(nx*NY*4);for(let c=0;c<nx*NY;c++)S.U.set(S.inflow,c*4);
+ S.A=new Float64Array(nx*NY);for(let i=0;i<nx;i++)for(let j=0;j<NY;j++)S.A[i*NY+j]=dx*(top[i]+top[i+1])/2/NY;
+ S.mi=new Float64Array((nx+1)*NY);S.mj=new Float64Array(nx*(NY+1));S.R=new Float64Array(nx*NY*4);
+ return S}
+const prim=s=>{const u=s[1]/s[0],v=s[2]/s[0];return[s[0],u,v,(g-1)*(s[3]-.5*s[0]*(u*u+v*v))]};
+function flux(l,r,a,b){const F=[0,0,0,0];let sp=0;const n=Math.hypot(a,b);
+ for(const s of[l,r]){const [d,u,v,p]=prim(s),un=u*a+v*b;F[0]+=.5*d*un;F[1]+=.5*(d*u*un+p*a);F[2]+=.5*(d*v*un+p*b);F[3]+=.5*(s[3]+p)*un;sp=Math.max(sp,Math.abs(un)+Math.sqrt(g*p/d)*n)}
+ for(let k=0;k<4;k++)F[k]-=.5*sp*(r[k]-l[k]);return F}
+function step(S){const {nx,dx,U,R,top,A,P}=S,cell=(i,j)=>U.subarray((i*NY+j)*4,(i*NY+j)*4+4);R.fill(0);
+ const add=(i,j,F,s)=>{const o=(i*NY+j)*4;for(let k=0;k<4;k++)R[o+k]+=s*F[k]};
+ for(let i=0;i<=nx;i++)for(let j=0;j<NY;j++){let l,r;
+  if(i==0){r=cell(0,j);l=S.inflow.slice();if(P.mach<1){const p=prim(r)[3];l[3]=p/(g-1)+.5*l[1]*l[1]}}else l=cell(i-1,j);
+  if(i==nx){const [d,u,v,p]=prim(l),pb=u<Math.sqrt(g*Math.max(p,1e-9)/d)?P.back:p;r=[l[0],l[1],l[2],pb/(g-1)+.5*d*(u*u+v*v)]}else if(i>0)r=cell(i,j);
+  const F=flux(l,r,top[i]/NY,0);S.mi[i*NY+j]=F[0];if(i>0)add(i-1,j,F,1);if(i<nx)add(i,j,F,-1)}
+ for(let i=0;i<nx;i++)for(let j=0;j<=NY;j++){const a=-(top[i+1]-top[i])*j/NY,b=dx,
+  mir=c=>{const n=Math.hypot(a,b),m=2*(c[1]*a+c[2]*b)/n/n;return[c[0],c[1]-m*a,c[2]-m*b,c[3]]},
+  l=j==0?mir(cell(i,0)):cell(i,j-1),r=j==NY?mir(cell(i,NY-1)):cell(i,j),F=flux(l,r,a,b);
+  S.mj[i*(NY+1)+j]=(j==0||j==NY)?0:F[0];if(j>0)add(i,j-1,F,1);if(j<NY)add(i,j,F,-1)}
+ let dt=1e9;
+ for(let i=0;i<nx;i++)for(let j=0;j<NY;j++){const [d,u,v,p]=prim(cell(i,j)),c=Math.sqrt(g*p/d);
+  const sp=(a,b)=>Math.abs(u*Math.abs(a)+v*Math.abs(b))+c*Math.hypot(a,b);
+  const rate=sp((top[i]+top[i+1])/2/NY,0)+sp((top[i+1]-top[i])*(j+.5)/NY,dx);dt=Math.min(dt,A[i*NY+j]/rate)}
+ dt*=.4;for(let c=0;c<nx*NY;c++)for(let k=0;k<4;k++)U[c*4+k]-=dt*R[c*4+k]/A[c];
+ S.step++}
+function mach(S){const m=new Float64Array(S.nx*NY);for(let c=0;c<m.length;c++){const [d,u,v,p]=prim(S.U.subarray(c*4,c*4+4));m[c]=Math.hypot(u,v)/Math.sqrt(g*p/d)}return m}
+function check(S){const m=mach(S);if(S.last){let c=0;for(let k=0;k<m.length;k++)c=Math.max(c,Math.abs(m[k]-S.last[k]));S.change=c}S.last=m;return m}
+function results(S){const m=S.last,pin=S.P.mach,pt0=Math.pow(1+.2*pin*pin,3.5);
+ const avg=(i,f)=>{let s=0,w=0;for(let j=0;j<NY;j++){const c=i*NY+j,q=prim(S.U.subarray(c*4,c*4+4)),k=Math.abs(q[0]*q[1])*S.A[c];s+=f(q,m[c])*k;w+=k}return (s/w).toFixed(3)};
+ const rows=Object.entries(S.P).map(([k,v])=>["Setting: "+k,v]);
+ rows.push(["Area ratio (mouth/throat)",(S.P.mouth/S.P.throat).toFixed(3)],["Solver steps",S.step],["Final Mach change",S.change.toFixed(5)],["Flow stable?",S.change<.001?"Yes":"No"]);
+ for(const [n,f] of[["Mach number",(q,M)=>M],["Pressure / inlet",q=>q[3]],["Temperature / inlet",q=>q[3]/q[0]],["Density / inlet",q=>q[0]],["Total pressure / inlet",(q,M)=>q[3]*Math.pow(1+.2*M*M,3.5)/pt0]])
+  rows.push([n+" at entry",avg(0,f)],[n+" at exit",avg(S.nx-1,f)]);
+ return rows}
+//END
+const $=id=>document.getElementById(id),S_={};
+[["mach","Mach number",.2,6,3,.1],["back","Back pressure",.3,3,1,.1],["mouth","Mouth half-height",1.05,2.5,1.5,.05],["angle","Inlet angle (deg)",3,20,11,1],["throat","Throat half-height",.5,1.3,1,.05],["iso","Isolator length",.5,4,1.5,.1],["diverge","Combustor slope",0,.2,.07,.01],["exit","Exit half-height",1,3,1.9,.1],["depth","Cavity depth",0,.5,.25,.05],["length","Cavity length",.1,1,.3,.05],["period","Pulse period",.5,4,2,.1],["on","On time (%)",10,90,50,5],["phase","Ring 2 offset",0,1,.5,.05],["cells","Mesh cells",80,240,150,10]].forEach(([k,n,a,b,v,s])=>{
+ const l=document.createElement("label");l.innerHTML=`${n}: <b>${v}</b><input type="range" min="${a}" max="${b}" step="${s}" value="${v}">`;
+ l.lastChild.oninput=()=>l.children[0].textContent=l.lastChild.value;$("s").append(l);S_[k]=l.lastChild});
+const cv=$("c"),cx=cv.getContext("2d");let job=0,csv="";
+function draw(S,val,max,hue){cx.clearRect(0,0,900,380);const w=S.x[S.nx]-S.x[0],hm=Math.max(...S.top),k=Math.min(880/w,180/hm),X=a=>10+(a-S.x[0])*k;
+ for(let i=0;i<S.nx;i++)for(let j=0;j<NY;j++){const f=Math.max(0,Math.min(1,val[i*NY+j]/max));cx.fillStyle=hue(f);
+  for(const s of[1,-1]){const Y=(a,n)=>190-s*S.top[a]*n/NY*k;cx.beginPath();cx.moveTo(X(S.x[i]),Y(i,j));cx.lineTo(X(S.x[i+1])+.7,Y(i+1,j));cx.lineTo(X(S.x[i+1])+.7,Y(i+1,j+1));cx.lineTo(X(S.x[i]),Y(i,j+1));cx.fill()}}}
+const machHue=f=>`hsl(${240*(1-f)},85%,50%)`,dyeHue=f=>`hsl(${20+40*f},95%,${8+62*f}%)`;
+function show(rows){csv="Property,Value\n"+rows.map(r=>r.join(",")).join("\n");$("t").innerHTML=rows.map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join("")}
+function dye(S,id){const {nx,mi,mj,A,U}=S,N=nx*NY,C=new Float64Array(N),dC=new Float64Array(N),P=S.P,mode=$("mode").value;let dt=1e9,t=0;
+ for(let i=0;i<nx;i++)for(let j=0;j<NY;j++){const c=i*NY+j,o=Math.max(mi[c+NY],0)-Math.min(mi[c],0)+Math.max(mj[i*(NY+1)+j+1],0)-Math.min(mj[i*(NY+1)+j],0);dt=Math.min(dt,.8*U[c*4]*A[c]/o)}
+ const cols=S.inject.map(p=>Math.min(nx-1,Math.max(0,Math.floor((p-S.x[0])/S.dx))));
+ (function frame(){if(id!=job)return;
+  for(let n=0;n<15;n++){for(let i=0;i<nx;i++)for(let j=0;j<NY;j++){const c=i*NY+j,b=i*(NY+1)+j;
+    const up=(m,o)=>m>0?m*(o<0?C[c]:C[o]):m*C[c],dn=(m,o)=>m>0?m*C[c]:m*(o<0?C[c]:C[o]);
+    const out=dn(mi[c+NY],i<nx-1?c+NY:-1),inn=up(mi[c],i>0?c-NY:-1),hi=dn(mj[b+1],j<NY-1?c+1:-1),lo=up(mj[b],j>0?c-1:-1),net=mi[c+NY]-mi[c]+mj[b+1]-mj[b];
+    dC[c]=-dt*(out-inn+hi-lo-C[c]*net)/(U[c*4]*A[c])}
+   for(let c=0;c<N;c++)C[c]+=dC[c];
+   cols.forEach((i,k)=>{const on=P.on/100,sh=mode=="Offset"?P.phase*k:0,a=mode=="Steady"?dt:((t/P.period+sh)%1<on?dt/on:0);for(let j=NY-4;j<NY;j++)C[i*NY+j]+=a});t+=dt}
+  draw(S,C,.12,dyeHue);$("msg").textContent=`Fuel dye: ${mode}, time ${t.toFixed(1)}. Bright means more dye. Press Stop to end.`;requestAnimationFrame(frame)})()}
+$("run").onclick=()=>{const id=++job,P={};for(const k in S_)P[k]=+S_[k].value;
+ if(P.mouth<=P.throat||P.exit<=.5*P.throat){$("msg").textContent="Make the mouth bigger than the throat, or raise the exit height.";return}
+ const S=setup(P);$("t").innerHTML="";
+ (function chunk(){if(id!=job)return;const end=performance.now()+40;
+  do{step(S);if(S.step%50==0){const m=check(S);
+    if(!m.every(Number.isFinite)){$("msg").textContent="Solver failed. Try a gentler shape.";return}
+    draw(S,m,Math.max(1.5,1.3*P.mach),machHue);
+    $("msg").textContent=`Step ${S.step}, Mach change ${S.change.toFixed(4)}. Blue is slow, red is fast.`;
+    if(S.change<.001||S.step>=20000){show(results(S));setTimeout(()=>dye(S,id),2000);return}}}while(performance.now()<end);
+  setTimeout(chunk)})()};
+$("stop").onclick=()=>{job++;$("msg").textContent="Stopped."};
+$("copy").onclick=()=>{if(!csv){$("msg").textContent="Run a case first.";return}navigator.clipboard.writeText(csv).then(()=>$("msg").textContent="Results copied.",()=>$("msg").textContent="Copy was blocked. Select the table instead.")};
+</script></body></html>
